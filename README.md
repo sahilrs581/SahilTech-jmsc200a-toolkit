@@ -35,7 +35,7 @@ Works from **any folder path** — including paths with spaces or parentheses li
 
 1. Download or clone this repository:
    ```cmd
-   git clone https://github.com/YOUR_USERNAME/sahil-tech-jmsc200a-toolkit.git
+   git clone https://github.com/sahilrs581/SahilTech-jmsc200a-toolkit.git
    ```
 2. Double-click **`SahilTech_JMSC200A_Manager.bat`**.
 3. On first run, the toolkit automatically downloads **Google `platform-tools`** (`adb.exe` / `fastboot.exe`) into `bin\`.
