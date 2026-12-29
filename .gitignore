@@ -1,0 +1,24 @@
+# Local runtime / personal data (never commit)
+config.json
+backups/
+apks/
+*.log
+*.bak
+
+# Downloaded / bundled third-party binaries
+bin/
+usb_driver/
+scrcpy/
+
+# Large ROM images & archives
+release/*.img
+release/*.zip
+*.img
+*.zip
+
+# Windows / temp clutter
+_pt_tmp/
+_drv_tmp/
+_scrcpy_tmp/
+Thumbs.db
+Desktop.ini
