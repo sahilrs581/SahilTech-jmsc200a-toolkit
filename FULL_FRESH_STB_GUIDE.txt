@@ -1,0 +1,67 @@
+================================================================
+  FRESH JMSC200A STB - FULL & FINAL STEP-BY-STEP GUIDE
+================================================================
+
+IMPORTANT:
+- ONLY for Jio STB model JMSC200A (codename: ohm / Android 11 / Amlogic).
+- Do NOT flash onto JMSB200A, JHSD200, or any other model.
+- Use a standard USB-A to USB-A Male data cable (NO OTG adapter).
+- Always plug into the STB's BLACK USB 2.0 port (NOT the blue USB 3.1 port).
+- NEVER re-lock the bootloader after flashing a custom OS or Magisk boot image.
+
+----------------------------------------------------------------
+WHAT TO COPY TO A DIFFERENT PC
+----------------------------------------------------------------
+1. JMSC200A_Master_Toolkit\  (this folder - ~1.07 GB, offline ready)
+   Contains: SahilTech_JMSC200A_Manager.bat, adb/fastboot, Google USB Driver,
+             scrcpy, and verified v4.1.0 ROM images in release\.
+2. (Only for a brand-new locked STB, keep separately):
+   - Your Stage 1 ADB unlock tool (e.g. JioSTB_AutoSetup_Full\)
+   - Your Bootloader unlock tool (e.g. SAHILTECH_STB_AIO\ -> ROOT_AND_BOOTLOADER.bat)
+
+----------------------------------------------------------------
+EXACT ORDER FOR A FRESH LOCKED JMSC200A
+----------------------------------------------------------------
+STEP 1 - Enable Network ADB (port 5555)
+  - Use your Stage 1 ADB unlock tool on the fresh STB.
+  - Approve "Always allow from this computer" on the TV screen.
+  - Note the STB IP address (e.g. 192.168.1.XXX).
+
+STEP 2 - Unlock Bootloader & Set SELinux Permissive
+  - Plug USB-A to USB-A Male cable into STB BLACK USB 2.0 port <-> PC.
+  - Run your own bootloader unlock tool (e.g. SAHILTECH_STB_AIO\ROOT_AND_BOOTLOADER.bat):
+      * Option [3] -> Unlock Bootloader (check patch < 2024-06-01; forces reset)
+      * After booting back to Android, verify Verified Boot = orange.
+      * Option [5] -> Set SELinux to Permissive, then reboot once.
+  - (Optional) If you want a raw 24.2.15 partition dump (boot_a.img / super_stock.img),
+    save it BEFORE Step 3 while SELinux is Permissive.
+
+STEP 3 - Run SahilTech_JMSC200A_Manager.bat -> Option [1] (FULL AUTO)
+  - Everything below runs automatically:
+      [1/7] Connect STB (USB or Wi-Fi, auto or manual IP)
+      [2/7] Full info, settings & package lists backup -> backups\
+      [3/7] Extract & SHA-256 verify v4.1.0 images in release\ (offline ready)
+      [4/7] Auto-install Google USB Driver if needed, verify JMSC200A / ohm /
+            slot a / unlocked: yes, flash via fastbootd (vbmeta_a, vbmeta_system_a,
+            boot_a, odm_ext_a, super_custom.img), and reboot
+      [5/7] Wait for STB to finish booting (~2-4 min)
+      [6/7] Auto-configure CleanYourTV (Home), Gboard (IME), AdGuard Private DNS,
+            disable Jio ads/JioStore re-enablers, and install any APKs in apks\
+            (supports both single .apk files and split-APK subfolders)
+      [7/7] Final check: Display ID, SELinux, Magisk, Play Store, GMS, Voice Search
+
+----------------------------------------------------------------
+QUICK TROUBLESHOOTING
+----------------------------------------------------------------
+- Fastboot shows "????????????":
+  Unplug USB cable from the PC side for 2 seconds, plug back in
+  (leave STB BLACK USB 2.0 port connected). Or refresh driver in Device Manager
+  using usb_driver\android_winusb.inf -> "Android Bootloader Interface".
+- Want a completely spotless fresh /data after flashing?
+  On TV: Settings -> System / Device Preferences -> Reset -> Factory data reset.
+  The v4.1.0 ROM is reset-proof and automatically re-sets up CleanYourTV, Gboard,
+  Play Store, YouTube TV, Katniss Voice Search, Magisk user app, and Wi-Fi ADB.
+- Extra apps (optional):
+  Drop any 32-bit ARM (armeabi-v7a) .apk files (or split-APK subfolders) into apks\
+  BEFORE running Option [1], or install them later using Option [6].
+================================================================

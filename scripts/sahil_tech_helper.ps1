@@ -589,11 +589,29 @@ function Ensure-ReleaseImages {
 
 function Wait-FastbootReady {
     param([string]$Fastboot)
-    Ensure-UsbDriverFiles | Out-Null
+    $inf = Ensure-UsbDriverFiles
+    $triedAutoDrv = $false
     while ($true) {
         $dev = (& $Fastboot devices | Select-Object -First 1)
         if ($dev -and ($dev -notmatch '\?')) {
             return ($dev -split '\s+')[0]
+        }
+        $badDrv = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
+            $_.InstanceId -match 'VID_18D1' -and (
+                $_.Status -ne 'OK' -or
+                ((Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_DriverProvider -ErrorAction SilentlyContinue).Data -notmatch 'Google')
+            )
+        }
+        if ($badDrv -and $inf -and (-not $triedAutoDrv)) {
+            $triedAutoDrv = $true
+            Write-Host '[*] Fastboot USB device needs Google USB Driver - installing now...' -ForegroundColor Cyan
+            if (Test-IsAdmin) {
+                & pnputil.exe /add-driver $inf /install
+            } else {
+                Start-Process -FilePath 'pnputil.exe' -ArgumentList "/add-driver `"$inf`" /install" -Verb RunAs -Wait
+            }
+            Start-Sleep -Seconds 2
+            continue
         }
         if ($dev -match '\?') {
             Write-Host '[!] Fastboot shows ???????????? (normal first-boot quirk).' -ForegroundColor Yellow
@@ -618,30 +636,30 @@ function Action-Flash {
     $ok = Ensure-ReleaseImages -SkipPause
     if (-not $ok) {
         Write-Host '[ERROR] Checksum verification failed! Aborting flash.' -ForegroundColor Red
-        Pause-Key
-        return
+        if (-not $AutoMode) { Pause-Key }
+        return $false
     }
     $fbDev = (& $Tools.Fastboot devices | Select-Object -First 1)
     if (-not $fbDev) {
         $dev = Ensure-AdbTarget -Adb $Tools.Adb -Interactive
-        if (-not $dev) { Pause-Key; return }
+        if (-not $dev) { if (-not $AutoMode) { Pause-Key }; return $false }
         Write-Host "[*] Checking model & unlock state on $dev ..." -ForegroundColor Cyan
         $model = (& $Tools.Adb -s $dev shell 'getprop ro.product.model').Trim()
         $vb = (& $Tools.Adb -s $dev shell 'getprop ro.boot.verifiedbootstate').Trim()
         if ($model -ne 'JMSC200A') {
             Write-Host "[ABORT] Connected model is '$model', NOT JMSC200A!" -ForegroundColor Red
-            Pause-Key
-            return
+            if (-not $AutoMode) { Pause-Key }
+            return $false
         }
         if ($vb -ne 'orange') {
             Write-Host "[ABORT] Bootloader is still locked (verifiedbootstate=$vb)." -ForegroundColor Red
             Write-Host '        Unlock bootloader first using your own unlock tool (e.g. ROOT_AND_BOOTLOADER.bat), then re-run.' -ForegroundColor Yellow
-            Pause-Key
-            return
+            if (-not $AutoMode) { Pause-Key }
+            return $false
         }
         if (-not $AutoMode) {
             $go = Read-Host "Model=$model (UNLOCKED). Reboot to bootloader & flash v4.1.0? (type YES)"
-            if ($go -ne 'YES') { Write-Host 'Aborted.'; Pause-Key; return }
+            if ($go -ne 'YES') { Write-Host 'Aborted.'; Pause-Key; return $false }
         }
         & $Tools.Adb -s $dev reboot bootloader
         Start-Sleep -Seconds 6
@@ -650,7 +668,7 @@ function Action-Flash {
     }
 
     $serial = Wait-FastbootReady -Fastboot $Tools.Fastboot
-    if (-not $serial) { return }
+    if (-not $serial) { return $false }
 
     $u   = (cmd /c "`"$($Tools.Fastboot)`" -s $serial getvar unlocked 2>&1") -join "`n"
     $pr  = (cmd /c "`"$($Tools.Fastboot)`" -s $serial getvar product 2>&1") -join "`n"
@@ -658,16 +676,16 @@ function Action-Flash {
     $us  = (cmd /c "`"$($Tools.Fastboot)`" -s $serial getvar is-userspace 2>&1") -join "`n"
     Write-Host "`n$u`n$pr`n$sl`n$us`n"
 
-    if ($u -notmatch 'unlocked:\s*yes') { Write-Host '[ABORT] unlocked: yes not confirmed.' -ForegroundColor Red; Pause-Key; return }
-    if ($pr -notmatch 'product:\s*ohm')  { Write-Host '[ABORT] product is not ohm (JMSC200A).' -ForegroundColor Red; Pause-Key; return }
-    if ($sl -notmatch 'current-slot:\s*a') { Write-Host '[ABORT] current-slot is not a.' -ForegroundColor Red; Pause-Key; return }
+    if ($u -notmatch 'unlocked:\s*yes') { Write-Host '[ABORT] unlocked: yes not confirmed.' -ForegroundColor Red; if (-not $AutoMode) { Pause-Key }; return $false }
+    if ($pr -notmatch 'product:\s*ohm')  { Write-Host '[ABORT] product is not ohm (JMSC200A).' -ForegroundColor Red; if (-not $AutoMode) { Pause-Key }; return $false }
+    if ($sl -notmatch 'current-slot:\s*a') { Write-Host '[ABORT] current-slot is not a.' -ForegroundColor Red; if (-not $AutoMode) { Pause-Key }; return $false }
 
     if ($us -match 'is-userspace:\s*no') {
         Write-Host '[*] Switching bootloader -> fastbootd...' -ForegroundColor Cyan
         & $Tools.Fastboot -s $serial reboot fastboot
         Start-Sleep -Seconds 8
         $serial = Wait-FastbootReady -Fastboot $Tools.Fastboot
-        if (-not $serial) { return }
+        if (-not $serial) { return $false }
     }
 
     Write-Host '[*] Canceling any pending snapshot-update...' -ForegroundColor Cyan
@@ -681,54 +699,154 @@ function Action-Flash {
 
     Write-Host '[1/5] Flashing vbmeta_a...' -ForegroundColor Cyan
     & $Tools.Fastboot -s $serial --disable-verity --disable-verification flash vbmeta_a $vbmeta
-    if ($LASTEXITCODE -ne 0) { Write-Host '[ERROR] Failed flashing vbmeta_a' -ForegroundColor Red; Pause-Key; return }
+    if ($LASTEXITCODE -ne 0) { Write-Host '[ERROR] Failed flashing vbmeta_a' -ForegroundColor Red; if (-not $AutoMode) { Pause-Key }; return $false }
 
     Write-Host '[2/5] Flashing vbmeta_system_a...' -ForegroundColor Cyan
     & $Tools.Fastboot -s $serial --disable-verity --disable-verification flash vbmeta_system_a $vbmetaSys
-    if ($LASTEXITCODE -ne 0) { Write-Host '[ERROR] Failed flashing vbmeta_system_a' -ForegroundColor Red; Pause-Key; return }
+    if ($LASTEXITCODE -ne 0) { Write-Host '[ERROR] Failed flashing vbmeta_system_a' -ForegroundColor Red; if (-not $AutoMode) { Pause-Key }; return $false }
 
     Write-Host '[3/5] Flashing boot_a...' -ForegroundColor Cyan
     & $Tools.Fastboot -s $serial flash boot_a $bootImg
-    if ($LASTEXITCODE -ne 0) { Write-Host '[ERROR] Failed flashing boot_a' -ForegroundColor Red; Pause-Key; return }
+    if ($LASTEXITCODE -ne 0) { Write-Host '[ERROR] Failed flashing boot_a' -ForegroundColor Red; if (-not $AutoMode) { Pause-Key }; return $false }
 
     Write-Host '[4/5] Flashing odm_ext_a...' -ForegroundColor Cyan
     & $Tools.Fastboot -s $serial flash odm_ext_a $odmExt
-    if ($LASTEXITCODE -ne 0) { Write-Host '[ERROR] Failed flashing odm_ext_a' -ForegroundColor Red; Pause-Key; return }
+    if ($LASTEXITCODE -ne 0) { Write-Host '[ERROR] Failed flashing odm_ext_a' -ForegroundColor Red; if (-not $AutoMode) { Pause-Key }; return $false }
 
     Write-Host '[5/5] Flashing super_custom.img (2 GiB, ~2-3 min - DO NOT UNPLUG)...' -ForegroundColor Yellow
     & $Tools.Fastboot -s $serial flash super $superImg
-    if ($LASTEXITCODE -ne 0) { Write-Host '[ERROR] Failed flashing super' -ForegroundColor Red; Pause-Key; return }
+    if ($LASTEXITCODE -ne 0) { Write-Host '[ERROR] Failed flashing super' -ForegroundColor Red; if (-not $AutoMode) { Pause-Key }; return $false }
 
     Write-Host "`n[OK] Custom OS v4.1.0 flashed! Rebooting STB..." -ForegroundColor Green
     & $Tools.Fastboot -s $serial reboot
     Write-Host 'Wait 2-4 minutes for first boot (Google TV logo & animation).' -ForegroundColor Cyan
-    Pause-Key
+    if (-not $AutoMode) { Pause-Key }
+    return $true
 }
 
 function Action-Auto {
     param([hashtable]$Tools)
     Clear-Host
     Write-Host '============================================================' -ForegroundColor Green
-    Write-Host '      FULL AUTOMATED SETUP (BACKUP -> VERIFY -> FLASH)' -ForegroundColor Green
+    Write-Host '   FULL END-TO-END AUTO SETUP (BACKUP -> FLASH -> CONFIG)' -ForegroundColor Green
     Write-Host '============================================================' -ForegroundColor Green
-    Write-Host 'This pipeline will:'
-    Write-Host '  1. Connect to your JMSC200A (USB or Wi-Fi)'
-    Write-Host '  2. Save device info, settings & package backup'
-    Write-Host '  3. Download/verify v4.1.0 images & SHA-256 checksums'
-    Write-Host '  4. Check bootloader unlocked (orange) & model JMSC200A'
-    Write-Host '  5. Flash v4.1.0 safely via fastbootd & reboot'
+    Write-Host 'This automated pipeline will:'
+    Write-Host '  [1/7] Connect to your JMSC200A (USB or Wi-Fi)'
+    Write-Host '  [2/7] Save device info, settings & package lists backup'
+    Write-Host '  [3/7] Download / verify v4.1.0 ROM images & SHA-256'
+    Write-Host '  [4/7] Check model/unlocked, auto-install USB driver if needed & flash via fastbootd'
+    Write-Host '  [5/7] Wait for STB to finish booting back into Android'
+    Write-Host '  [6/7] Auto-configure CleanYourTV, Gboard, AdGuard DNS, stop Jio ads & install apks\'
+    Write-Host '  [7/7] Verify OS build, SELinux, Magisk, Play Store, GMS & Google Voice Search'
+    Write-Host ''
+    Write-Host 'NOTE: If bootloader is still locked, unlock it first using your own unlock tool,' -ForegroundColor Yellow
+    Write-Host '      then run this option again for 100% automated flashing & setup.' -ForegroundColor Yellow
     Write-Host ''
     $go = Read-Host 'Start Full Automated Setup? (type YES)'
     if ($go -ne 'YES') { return }
+
+    Write-Host "`n[1/7] Connecting to STB..." -ForegroundColor Cyan
     $dev = Ensure-AdbTarget -Adb $Tools.Adb -Interactive
     if (-not $dev) { Pause-Key; return }
+
+    Write-Host "`n[2/7] Backing up device info, settings & package lists..." -ForegroundColor Cyan
     $ts = Get-Date -Format 'yyyyMMdd_HHmmss'
     $out = Join-Path $BakDir "auto_info_$ts"
     New-Item -ItemType Directory -Force -Path $out | Out-Null
     & $Tools.Adb -s $dev shell 'getprop' | Set-Content -LiteralPath (Join-Path $out 'getprop.txt') -Encoding UTF8
+    & $Tools.Adb -s $dev shell 'settings list global' | Set-Content -LiteralPath (Join-Path $out 'settings_global.txt') -Encoding UTF8
+    & $Tools.Adb -s $dev shell 'settings list secure' | Set-Content -LiteralPath (Join-Path $out 'settings_secure.txt') -Encoding UTF8
+    & $Tools.Adb -s $dev shell 'settings list system' | Set-Content -LiteralPath (Join-Path $out 'settings_system.txt') -Encoding UTF8
+    & $Tools.Adb -s $dev shell 'pm list packages -f | sort' | Set-Content -LiteralPath (Join-Path $out 'packages_all_with_paths.txt') -Encoding UTF8
     & $Tools.Adb -s $dev shell 'pm list packages -3 | sort' | Set-Content -LiteralPath (Join-Path $out 'packages_user.txt') -Encoding UTF8
-    Write-Host "[OK] Saved quick info backup to $out" -ForegroundColor Green
-    Action-Flash -Tools $Tools -AutoMode
+    & $Tools.Adb -s $dev shell 'pm list packages -d | sort' | Set-Content -LiteralPath (Join-Path $out 'packages_disabled.txt') -Encoding UTF8
+    Write-Host "[OK] Saved full info backup to $out" -ForegroundColor Green
+
+    Write-Host "`n[3/7 & 4/7] Verifying images & flashing Custom OS v4.1.0..." -ForegroundColor Cyan
+    $flashed = Action-Flash -Tools $Tools -AutoMode
+    if (-not $flashed) { Pause-Key; return }
+
+    Write-Host "`n[5/7] Waiting for STB to boot back up (up to 4 minutes)..." -ForegroundColor Cyan
+    Start-Sleep -Seconds 25
+    $newDev = $null
+    for ($i = 1; $i -le 36; $i++) {
+        if ($script:Target -match ':\d+$') {
+            & $Tools.Adb connect $script:Target 2>$null | Out-Null
+        }
+        $devs = @(Get-OnlineAdbDevices -Adb $Tools.Adb)
+        if ($devs.Count -gt 0) {
+            $newDev = $devs[0]
+            $bootDone = (& $Tools.Adb -s $newDev shell 'getprop sys.boot_completed' 2>$null).Trim()
+            if ($bootDone -eq '1') {
+                Write-Host "[OK] STB booted and online: $newDev" -ForegroundColor Green
+                break
+            }
+        }
+        Write-Host "  Waiting for boot ($i/36)..."
+        Start-Sleep -Seconds 5
+    }
+    if (-not $newDev) {
+        Write-Host '[WARN] STB did not come back on ADB yet (approve USB debugging prompt on TV if shown).' -ForegroundColor Yellow
+        Pause-Key
+        return
+    }
+
+    Write-Host "`n[6/7] Running post-flash auto-configuration on $newDev ..." -ForegroundColor Cyan
+    $postSh = @'
+# Default launcher: CleanYourTV if installed
+if pm list packages | grep -qx 'package:com.gathin.tvhome'; then
+    cmd package set-home-activity com.gathin.tvhome/.MainActivity >/dev/null 2>&1
+fi
+# Default keyboard: Gboard if installed
+if ime list -a -s | grep -q 'com.google.android.inputmethod.latin'; then
+    ime enable com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME >/dev/null 2>&1
+    ime set com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME >/dev/null 2>&1
+fi
+# AdGuard Private DNS
+settings put global private_dns_mode hostname
+settings put global private_dns_specifier dns.adguard-dns.com
+# Disable Jio ad/bloat re-enablers if present (reversible)
+for p in com.jio.store com.iwedia.ui.rjio.launcher.reliance com.jio.screensaver com.jio.stbwidget com.jio.adc.aka com.jio.adc.embedded com.jio.stbadservice; do
+    pm list packages | grep -qx "package:$p" && pm disable-user --user 0 "$p" >/dev/null 2>&1 || true
+done
+input keyevent 3
+exit
+'@
+    Invoke-ShellScript -Adb $Tools.Adb -Serial $newDev -Script $postSh | Out-Null
+
+    # Auto-install single APKs & split-APK subfolders from apks\
+    $singleApks = @(Get-ChildItem -LiteralPath $ApksDir -Filter '*.apk' -File -ErrorAction SilentlyContinue | Sort-Object Name)
+    foreach ($f in $singleApks) {
+        Write-Host "  [*] Installing $($f.Name) ..." -ForegroundColor Cyan
+        & $Tools.Adb -s $newDev install -r $f.FullName
+    }
+    $splitDirs = @(Get-ChildItem -LiteralPath $ApksDir -Directory -ErrorAction SilentlyContinue | Sort-Object Name)
+    foreach ($d in $splitDirs) {
+        $splits = @(Get-ChildItem -LiteralPath $d.FullName -Filter '*.apk' -File -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object { $_.FullName })
+        if ($splits.Count -gt 0) {
+            Write-Host "  [*] Installing split APK folder $($d.Name) ($($splits.Count) files)..." -ForegroundColor Cyan
+            & $Tools.Adb -s $newDev install-multiple -r @splits
+        }
+    }
+
+    Write-Host "`n[7/7] Final verification:" -ForegroundColor Green
+    $verifySh = @'
+echo "Display ID:    $(getprop ro.build.display.id)"
+echo "Android:       $(getprop ro.build.version.release) (API $(getprop ro.build.version.sdk)) | Slot: $(getprop ro.boot.slot_suffix)"
+echo "Verified Boot: $(getprop ro.boot.verifiedbootstate) | SELinux: $(getenforce)"
+echo "Default Home:  $(cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN | tail -n 1)"
+echo "Default IME:   $(settings get secure default_input_method)"
+echo "Private DNS:   $(settings get global private_dns_mode) / $(settings get global private_dns_specifier)"
+echo "Voice RecSvc:  $(settings get secure voice_recognition_service)"
+echo "Magisk:        $(ps -A 2>/dev/null | grep -q magiskd && echo RUNNING || echo not running)"
+echo "Play Store:    $(pm list packages | grep -q 'package:com.android.vending' && echo INSTALLED || echo missing)"
+echo "Google GMS:    $(pm list packages | grep -q 'package:com.google.android.gms' && echo INSTALLED || echo missing)"
+df -h /data | tail -n 1
+exit
+'@
+    Invoke-ShellScript -Adb $Tools.Adb -Serial $newDev -Script $verifySh
+    Write-Host "`n[OK] FULL END-TO-END SETUP COMPLETE!" -ForegroundColor Green
+    Pause-Key
 }
 
 function Action-Reboot {
@@ -848,7 +966,7 @@ while ($true) {
     Write-Host "  Target : $($script:Target)"
     Write-Host '============================================================' -ForegroundColor Green
     Write-Host ''
-    Write-Host '  [1]  FULL AUTO SETUP (Backup info -> Verify -> Flash v4.1.0)' -ForegroundColor Cyan
+    Write-Host '  [1]  FULL AUTO (Backup -> Verify -> Driver -> Flash -> Auto-Config -> Check)' -ForegroundColor Cyan
     Write-Host ''
     Write-Host '  --- MANUAL TOOLS ---' -ForegroundColor Yellow
     Write-Host '  [2]  Connect / Change STB Target (Auto or Manual IP/USB)'
